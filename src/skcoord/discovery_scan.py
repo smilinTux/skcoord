@@ -24,6 +24,7 @@ from .discovery_base import (
 )
 from .discovery_declared import collect_agents, collect_fleet_objects, collect_registry
 from .discovery_identity import collect_identity_estate
+from .discovery_posture import collect_account_policy, collect_host_posture
 from .discovery_runtime import (
     collect_cron_jobs,
     collect_host_facts,
@@ -43,6 +44,7 @@ DECLARED_COLLECTORS: tuple[Callable[[Path], list[DiscoveredCI]], ...] = (
     collect_fleet_objects,
     collect_registry,
     collect_agents,
+    collect_account_policy,
 )
 
 OBSERVED_COLLECTORS: tuple[Callable[[CommandRunner], list[DiscoveredCI]], ...] = (
@@ -57,6 +59,7 @@ OBSERVED_COLLECTORS: tuple[Callable[[CommandRunner], list[DiscoveredCI]], ...] =
     collect_model_endpoints,
     collect_identity_estate,
     collect_syncthing_health,
+    collect_host_posture,
 )
 
 
