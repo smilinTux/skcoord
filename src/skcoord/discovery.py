@@ -40,6 +40,11 @@ from .discovery_identity import (
     collect_identity_estate,
     identity_estate_drift,
 )
+from .discovery_posture import (
+    collect_account_policy,
+    collect_host_posture,
+    posture_drift,
+)
 from .discovery_reconcile import (
     ReconcileReport,
     _observed_status,
@@ -115,7 +120,9 @@ __all__ = [
     "collect_datastores",
     "collect_docker_containers",
     "collect_fleet_objects",
+    "collect_account_policy",
     "collect_host_facts",
+    "collect_host_posture",
     "collect_identity_estate",
     "collect_listening_ports",
     "collect_model_endpoints",
@@ -127,6 +134,7 @@ __all__ = [
     "device_from_fingerprint",
     "drift",
     "identity_estate_drift",
+    "posture_drift",
     "merge",
     "observation_state",
     "reconcile",

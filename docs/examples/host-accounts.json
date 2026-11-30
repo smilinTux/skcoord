@@ -1,0 +1,20 @@
+{
+  "schema": "sk.host-accounts/v1",
+  "note": "Approved login-capable accounts and sudoers.d files per host. Anything else observed on a listed host is CMDB drift. Hosts not listed get watchlist findings only.",
+  "default": {
+    "approved_accounts": ["root", "operator", "patch-reporter"],
+    "approved_sudoers_files": ["operator", "patch-reporter"]
+  },
+  "hosts": {
+    "node-alpha": {"approved_accounts": ["nfs-placeholder"]},
+    "node-beta": {
+      "approved_accounts": ["nfs-placeholder"],
+      "approved_sudoers_files": ["mail-relay-wrapper"]
+    },
+    "workstation-gamma": {
+      "approved_accounts": ["desk-user"],
+      "approved_sudoers_files": ["90-desk-user"],
+      "approved_packages": ["tor"]
+    }
+  }
+}
