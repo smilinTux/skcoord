@@ -445,13 +445,27 @@ def apply_retirement_lifecycle(
         ci = mgr.get_ci(ci_id)
         if ci is None or "discovered" not in ci.tags:
             continue
+        previous = int(ci.attributes.get(key, 0) or 0)
         if ci.status == CIStatus.RETIRED.value:
             # Reconcile never un-retires: the only status it writes is RETIRED
-            # (below), so a retired CI has nothing left to count, report or
-            # retire. Skipping it keeps the event store from growing one
-            # set_attribute per retired CI per run.
+            # (below). A retired CI that is MISSED needs no counting, impact
+            # analysis or action (no event per retired CI per run). One that is
+            # SEEN again still gets its counter reset (rare write), so a manual
+            # reinstatement starts with a fresh grace period; status is untouched.
+            if ci_id in seen and previous:
+                actions.append(
+                    {
+                        "ci_id": ci_id,
+                        "authority": authority,
+                        "action": "reset",
+                        "misses": 0,
+                        "threshold": threshold,
+                        "dependents": [],
+                    }
+                )
+                if apply:
+                    mgr.set_attribute(ci_id, agent, key, 0)
             continue
-        previous = int(ci.attributes.get(key, 0) or 0)
         # The counter stops at the threshold: past it the CI is retiring anyway.
         misses = 0 if ci_id in seen else previous if previous >= threshold else previous + 1
         action = "reset" if ci_id in seen and previous else "miss" if ci_id not in seen else "seen"

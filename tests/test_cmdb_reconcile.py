@@ -240,14 +240,34 @@ def test_lifecycle_skips_retired_ci_entirely(tmp_path: Path) -> None:
     calls: list[str] = []
     real = mgr.impact_analysis
     mgr.impact_analysis = lambda cid: calls.append(cid) or real(cid)  # type: ignore[method-assign]
-    for seen in ([ci_id], []):
-        actions = apply_retirement_lifecycle(
-            mgr, "systemd:nor", scope, seen, [ci_id], True, threshold=1, apply=True
-        )
-        assert actions == []
+    actions = apply_retirement_lifecycle(
+        mgr, "systemd:nor", scope, [], [ci_id], True, threshold=1, apply=True
+    )
+    assert actions == []
     assert calls == []
     assert mgr._read_events(ci_id) == events_before
     assert mgr.get_ci(ci_id).status == CIStatus.RETIRED.value
+
+
+def test_lifecycle_reset_does_not_unretire(tmp_path: Path) -> None:
+    mgr = CMDBManager(tmp_path)
+    ci_id = _owned_ci(mgr)
+    scope = "b" * 64
+    key = f"discovery_misses:systemd:nor:{scope}"
+    mgr.set_attribute(ci_id, "test", key, 2)
+    mgr.set_status(ci_id, "human", CIStatus.RETIRED.value, note="manual")
+    action = apply_retirement_lifecycle(
+        mgr, "systemd:nor", scope, [ci_id], [ci_id], True, apply=True
+    )[0]
+    assert action["action"] == "reset"
+    assert mgr.get_ci(ci_id).attributes[key] == 0
+    assert mgr.get_ci(ci_id).status == CIStatus.RETIRED.value
+    # Seen again with a zero counter: nothing to write.
+    events = len(mgr._read_events(ci_id))
+    assert apply_retirement_lifecycle(
+        mgr, "systemd:nor", scope, [ci_id], [ci_id], True, apply=True
+    ) == []
+    assert len(mgr._read_events(ci_id)) == events
 
 
 def test_lifecycle_miss_counter_stops_at_threshold(tmp_path: Path) -> None:
@@ -259,9 +279,13 @@ def test_lifecycle_miss_counter_stops_at_threshold(tmp_path: Path) -> None:
     mgr.set_attribute(ci_id, "test", key, 3)
     events = len(mgr._read_events(ci_id))
     action = apply_retirement_lifecycle(
-        mgr, "test", scope, [], [ci_id], True, threshold=3, apply=False
+        mgr, "test", scope, [], [ci_id], True, threshold=3, apply=True
     )[0]
     assert action["misses"] == 3 and action["action"] == "retire"
+    # apply=True at threshold: the only new event is the retirement, no counter write.
+    new_events = mgr._read_events(ci_id)[events:]
+    assert len(new_events) == 1 and "status" in json.dumps(new_events[0]).lower()
+    assert mgr.get_ci(ci_id).status == CIStatus.RETIRED.value
     # Below threshold it still counts up one per pass and stops at the threshold.
     other = _owned_ci(mgr, "other")
     seen_counts = []
@@ -271,10 +295,9 @@ def test_lifecycle_miss_counter_stops_at_threshold(tmp_path: Path) -> None:
         )
         seen_counts.append(a[0]["misses"])
     assert seen_counts == [1, 2, 3, 4, 5]
-    assert len(mgr._read_events(ci_id)) == events
 
 
-def test_dependents_index_matches_per_ci_impact_analysis(tmp_path: Path) -> None:
+def test_dependents_index_matches_independent_oracle(tmp_path: Path) -> None:
     mgr = CMDBManager(tmp_path)
     ids = {n: _owned_ci(mgr, n) for n in ("db", "cache", "api", "web", "cron", "lonely")}
     mgr.add_relationship(ids["api"], "t", "depends_on", ids["db"])
@@ -282,10 +305,23 @@ def test_dependents_index_matches_per_ci_impact_analysis(tmp_path: Path) -> None
     mgr.add_relationship(ids["web"], "t", "depends_on", ids["api"])
     mgr.add_relationship(ids["cron"], "t", "runs_on", ids["db"])
     mgr.add_relationship(ids["web"], "t", "runs_on", ids["db"])
+    mgr.add_relationship(ids["web"], "t", "runs_on", ids["db"])  # duplicate kept
+    mgr.add_relationship(ids["web"], "t", "protects", ids["cache"])  # other type, excluded
+    mgr.set_status(ids["cron"], "t", CIStatus.RETIRED.value)  # retired dependents INCLUDED
+    expected: dict[str, list[dict]] = {}
+    for other in mgr.list_cis():
+        for rel in other.relationships:
+            if rel.rel_type in ("depends_on", "runs_on"):
+                expected.setdefault(rel.target, []).append(
+                    {"id": other.id, "name": other.name, "ci_type": other.ci_type,
+                     "rel": rel.rel_type}
+                )
     index = mgr.dependents_index()
-    for ci_id in ids.values():
-        assert index.get(ci_id, []) == mgr.impact_analysis(ci_id)["dependents"]
-    assert len(index[ids["db"]]) == 3
+    assert index == expected
+    assert ids["cron"] in [d["id"] for d in index[ids["db"]]]
+    assert [d["id"] for d in index[ids["db"]]].count(ids["web"]) >= 1
+    assert ids["lonely"] not in index
+    assert {d["rel"] for v in index.values() for d in v} <= {"depends_on", "runs_on"}
 
 
 def test_lifecycle_dependents_identical_to_impact_analysis(tmp_path: Path) -> None:
