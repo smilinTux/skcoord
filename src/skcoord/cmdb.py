@@ -611,16 +611,17 @@ class CMDBManager:
         )
         return result
 
-    def impact_analysis(self, ci_id: str) -> dict:
-        """What depends on this CI (cascade) + which open incidents affect it."""
-        ci = self.get_ci(ci_id)
-        if ci is None:
-            return {"error": "CI not found", "id": ci_id}
-        dependents = []
+    def dependents_index(self) -> dict[str, list[dict]]:
+        """Map target CI id to its direct dependents, from ONE pass over the store.
+
+        Same entries and order as the per-CI scan ``impact_analysis`` used to do,
+        so callers that need dependents for many CIs pay for ``list_cis`` once.
+        """
+        index: dict[str, list[dict]] = {}
         for other in self.list_cis():
             for rel in other.relationships:
-                if rel.target == ci_id and rel.rel_type in ("depends_on", "runs_on"):
-                    dependents.append(
+                if rel.rel_type in ("depends_on", "runs_on"):
+                    index.setdefault(rel.target, []).append(
                         {
                             "id": other.id,
                             "name": other.name,
@@ -628,6 +629,14 @@ class CMDBManager:
                             "rel": rel.rel_type,
                         }
                     )
+        return index
+
+    def impact_analysis(self, ci_id: str) -> dict:
+        """What depends on this CI (cascade) + which open incidents affect it."""
+        ci = self.get_ci(ci_id)
+        if ci is None:
+            return {"error": "CI not found", "id": ci_id}
+        dependents = self.dependents_index().get(ci_id, [])
         incidents = []
         try:
             from .itil import ITILManager
