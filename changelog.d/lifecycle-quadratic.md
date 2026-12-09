@@ -1,0 +1,3 @@
+### Fixed
+
+- `apply_retirement_lifecycle` no longer runs a full store scan per CI. Dependents come from one `CMDBManager.dependents_index()` pass per call (same entries and order as `impact_analysis(...)["dependents"]`), built only when a CI reaches the threshold. Already-retired CIs are skipped before any impact analysis or miss write (reconcile never un-retires), so they no longer appear in `lifecycle_actions` or `plan.stale_candidates`, and their miss counter no longer writes one event per run. The miss counter now stops at the threshold. A network reconcile with thousands of retired CIs went from about 39 s to about 4 h before this.

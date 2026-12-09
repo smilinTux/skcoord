@@ -227,18 +227,107 @@ def test_lifecycle_requires_complete_pass_and_retires_at_threshold(tmp_path: Pat
     assert mgr.get_ci(ci_id).status == CIStatus.RETIRED.value
 
 
-def test_lifecycle_reset_does_not_unretire(tmp_path: Path) -> None:
+def test_lifecycle_skips_retired_ci_entirely(tmp_path: Path) -> None:
+    """Reconcile never un-retires (it only ever writes RETIRED, line ~470), so a
+    retired CI needs no impact analysis, no miss write and no action."""
     mgr = CMDBManager(tmp_path)
     ci_id = _owned_ci(mgr)
     scope = "b" * 64
-    mgr.set_attribute(ci_id, "test", f"discovery_misses:systemd:nor:{scope}", 2)
+    key = f"discovery_misses:systemd:nor:{scope}"
+    mgr.set_attribute(ci_id, "test", key, 2)
     mgr.set_status(ci_id, "human", CIStatus.RETIRED.value, note="manual")
-    action = apply_retirement_lifecycle(
-        mgr, "systemd:nor", scope, [ci_id], [ci_id], True, apply=True
-    )[0]
-    assert action["action"] == "reset"
-    assert mgr.get_ci(ci_id).attributes[f"discovery_misses:systemd:nor:{scope}"] == 0
+    events_before = mgr._read_events(ci_id)
+    calls: list[str] = []
+    real = mgr.impact_analysis
+    mgr.impact_analysis = lambda cid: calls.append(cid) or real(cid)  # type: ignore[method-assign]
+    for seen in ([ci_id], []):
+        actions = apply_retirement_lifecycle(
+            mgr, "systemd:nor", scope, seen, [ci_id], True, threshold=1, apply=True
+        )
+        assert actions == []
+    assert calls == []
+    assert mgr._read_events(ci_id) == events_before
     assert mgr.get_ci(ci_id).status == CIStatus.RETIRED.value
+
+
+def test_lifecycle_miss_counter_stops_at_threshold(tmp_path: Path) -> None:
+    mgr = CMDBManager(tmp_path)
+    ci_id = _owned_ci(mgr)
+    scope = "d" * 64
+    key = f"discovery_misses:test:{scope}"
+    # Counter already at threshold on a live CI: no further write, still retires.
+    mgr.set_attribute(ci_id, "test", key, 3)
+    events = len(mgr._read_events(ci_id))
+    action = apply_retirement_lifecycle(
+        mgr, "test", scope, [], [ci_id], True, threshold=3, apply=False
+    )[0]
+    assert action["misses"] == 3 and action["action"] == "retire"
+    # Below threshold it still counts up one per pass and stops at the threshold.
+    other = _owned_ci(mgr, "other")
+    seen_counts = []
+    for _ in range(5):
+        a = apply_retirement_lifecycle(
+            mgr, "test", scope, [], [other], True, threshold=10, apply=True
+        )
+        seen_counts.append(a[0]["misses"])
+    assert seen_counts == [1, 2, 3, 4, 5]
+    assert len(mgr._read_events(ci_id)) == events
+
+
+def test_dependents_index_matches_per_ci_impact_analysis(tmp_path: Path) -> None:
+    mgr = CMDBManager(tmp_path)
+    ids = {n: _owned_ci(mgr, n) for n in ("db", "cache", "api", "web", "cron", "lonely")}
+    mgr.add_relationship(ids["api"], "t", "depends_on", ids["db"])
+    mgr.add_relationship(ids["api"], "t", "depends_on", ids["cache"])
+    mgr.add_relationship(ids["web"], "t", "depends_on", ids["api"])
+    mgr.add_relationship(ids["cron"], "t", "runs_on", ids["db"])
+    mgr.add_relationship(ids["web"], "t", "runs_on", ids["db"])
+    index = mgr.dependents_index()
+    for ci_id in ids.values():
+        assert index.get(ci_id, []) == mgr.impact_analysis(ci_id)["dependents"]
+    assert len(index[ids["db"]]) == 3
+
+
+def test_lifecycle_dependents_identical_to_impact_analysis(tmp_path: Path) -> None:
+    mgr = CMDBManager(tmp_path)
+    db = _owned_ci(mgr, "db")
+    api = _owned_ci(mgr, "api")
+    web = _owned_ci(mgr, "web")
+    mgr.add_relationship(api, "t", "depends_on", db)
+    mgr.add_relationship(web, "t", "runs_on", db)
+    mgr.add_relationship(web, "t", "depends_on", api)
+    scope = "f" * 64
+    for ci_id in (db, api):
+        mgr.set_attribute(ci_id, "t", f"discovery_misses:test:{scope}", 2)
+    actions = apply_retirement_lifecycle(
+        mgr, "test", scope, [web], [db, api, web], True, threshold=3, apply=False
+    )
+    by_id = {a["ci_id"]: a for a in actions}
+    for ci_id in (db, api):
+        assert by_id[ci_id]["dependents"] == mgr.impact_analysis(ci_id)["dependents"]
+    assert by_id[web]["dependents"] == []
+
+
+def test_lifecycle_reads_the_store_a_constant_number_of_times(tmp_path: Path) -> None:
+    scope = "9" * 64
+
+    def reads(n: int) -> int:
+        mgr = CMDBManager(tmp_path / f"n{n}")
+        ids = [_owned_ci(mgr, f"svc{i}") for i in range(n)]
+        for ci_id in ids:
+            mgr.set_attribute(ci_id, "t", f"discovery_misses:test:{scope}", 5)
+        count = {"n": 0}
+        real = mgr.list_cis
+
+        def spy(*a, **k):
+            count["n"] += 1
+            return real(*a, **k)
+
+        mgr.list_cis = spy  # type: ignore[method-assign]
+        apply_retirement_lifecycle(mgr, "test", scope, [], ids, True, threshold=3, apply=False)
+        return count["n"]
+
+    assert reads(3) == reads(12) <= 1
 
 
 def test_lifecycle_reports_dependents_before_retirement(tmp_path: Path) -> None:

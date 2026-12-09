@@ -440,17 +440,27 @@ def apply_retirement_lifecycle(
         return []
     seen, actions = set(discovered_ids), []
     key = f"discovery_misses:{authority}:{scope_fingerprint}"
+    dependents_index: dict[str, list[dict]] | None = None
     for ci_id in sorted(set(owned_ids)):
         ci = mgr.get_ci(ci_id)
         if ci is None or "discovered" not in ci.tags:
             continue
+        if ci.status == CIStatus.RETIRED.value:
+            # Reconcile never un-retires: the only status it writes is RETIRED
+            # (below), so a retired CI has nothing left to count, report or
+            # retire. Skipping it keeps the event store from growing one
+            # set_attribute per retired CI per run.
+            continue
         previous = int(ci.attributes.get(key, 0) or 0)
-        misses = 0 if ci_id in seen else previous + 1
+        # The counter stops at the threshold: past it the CI is retiring anyway.
+        misses = 0 if ci_id in seen else previous if previous >= threshold else previous + 1
         action = "reset" if ci_id in seen and previous else "miss" if ci_id not in seen else "seen"
-        dependents = (
-            mgr.impact_analysis(ci_id).get("dependents", []) if misses >= threshold else []
-        )
-        retire = misses >= threshold and ci.status != CIStatus.RETIRED.value
+        dependents: list[dict] = []
+        if misses >= threshold:
+            if dependents_index is None:
+                dependents_index = mgr.dependents_index()  # one store pass per call
+            dependents = dependents_index.get(ci_id, [])
+        retire = misses >= threshold
         actions.append(
             {
                 "ci_id": ci_id,
